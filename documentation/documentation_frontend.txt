@@ -1,0 +1,105 @@
+Frontend Documentation
+======================
+
+Overview
+--------
+Frontend is a Vite + React app with Tailwind styling.
+Main flows:
+1. Policy advisor chat (RAG)
+2. Claim checker (policy + evidence + story)
+3. Admin dashboard for claim review
+4. Plan builder + plan dashboard
+5. Finance news view
+
+Entry Point and Routing
+-----------------------
+`src/main.jsx`
+- React root setup.
+
+`src/App.jsx`
+- Route map:
+  - `/` -> LoginEntry
+  - `/register` -> RegisterForm
+  - `/choose` -> ChooserPage
+  - `/chatbot` -> Chatbot
+  - `/claim-checker` -> ClaimChecker
+  - `/plan` -> PlanPage
+  - `/plan-dashboard` -> PlanDashboard
+  - `/finance-news` -> FinanceNews
+  - `/claim-story/:claimId` -> ClaimStoryChatbot
+  - `/claim-result/:claimId` -> ClaimResult
+  - `/admin-dashboard` -> AdminDashboard
+  - `/about`, `/help`, `/faq`, `/contact`
+
+Configuration
+-------------
+Vite environment variables:
+- `VITE_CHAT_API_URL`: chat backend URL (required in production)
+- `VITE_CLAIM_API_URL`: claim backend URL (recommended in production)
+- `VITE_API_URL`: fallback for claim/admin endpoints
+- `VITE_ADMIN_EMAIL`, `VITE_ADMIN_PASSWORD`, `VITE_ADMIN_TOKEN`
+
+Runtime behavior:
+- On localhost, frontend falls back to local backend URLs.
+- In production, missing API URLs show explicit UI errors.
+- Admin dashboard requires `VITE_ADMIN_TOKEN` only outside localhost.
+
+Authentication
+--------------
+`src/firebase.js`
+- Firebase init + auth exports.
+
+`src/components/auth/LoginForm.jsx`
+- Firebase login (email/password + Google).
+- Admin login uses `adminAuth.js` local credential check.
+
+`src/components/admin/adminAuth.js`
+- Reads admin config from Vite env with local defaults.
+- Stores admin auth flag in localStorage.
+
+Policy Advisor (Chatbot)
+------------------------
+`src/components/Chatbot.jsx`
+- Calls `POST /api/rag-chat` on chat backend.
+- Streams plain text response chunks.
+- Sends `language` (`en`, `hi`, `te`, `kn`) and optional `domain` + `details`.
+- Auto-detects insurance domain from query when domain is set to "Any".
+- Supports speech synthesis voice playback and mute toggle.
+- Shows clear error if `VITE_CHAT_API_URL` is missing in production.
+
+Claim Checker Flow
+------------------
+`src/components/ClaimChecker.jsx`
+- Step 1: `POST /api/claim-check` (policy PDF)
+- Step 2: `POST /api/claim-evidence` (FIR + photos)
+- On success navigates to story page.
+
+`src/components/ClaimStoryChatbot.jsx`
+- Step 3: `POST /api/claim-story` with `{ claimId, story }`
+- Navigates to result page with decision data.
+- If backend OpenAI analysis is unavailable, backend may return partial/manual-review outcome instead of full approval.
+
+Admin Dashboard
+---------------
+`src/components/admin/AdminDashboard.jsx`
+- Requires local admin auth flag.
+- Loads claims via `GET /api/admin/claims?limit=<n>` with `x-admin-token`.
+- Updates decisions via `PATCH /api/admin/claims/:claimId`.
+- Supports client-side search (claim ID, code, email, owner, status).
+- Supports load-more pattern by increasing `limit`.
+- Supports export to printable PDF summary from filtered claim list.
+- Shows explicit configuration errors for missing production env.
+
+Finance News
+------------
+`src/components/FinanceNews.jsx`
+- Calls `GET /api/finance-news` on claim backend.
+- Shows latest items and refreshes automatically every 24 hours.
+- Supports manual refresh and fallback image handling.
+
+Known Constraints
+-----------------
+- Claim flow depends on server in-memory claim session state.
+- Refreshing during claim flow may require restarting from Step 1.
+- Production setup must align frontend and backend admin tokens.
+- Geo-tag status depends on backend geo fallback chain: EXIF GPS -> OCR coordinate text parsing -> OpenAI vision coordinate parsing (if key configured).
