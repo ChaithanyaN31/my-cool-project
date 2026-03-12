@@ -9,16 +9,9 @@ import {
   FaFileAlt,
 } from "react-icons/fa";
 import Navbar from "./ui/Navbar";
+import { loadClaimContext, saveClaimContext } from "../utils/claimContext";
 
-const isLocalhost =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1");
-const API_BASE = isLocalhost
-  ? "http://localhost:5174"
-  : import.meta.env.VITE_CLAIM_API_URL ||
-    import.meta.env.VITE_API_URL ||
-    "";
+const API_BASE = "";
 
 export default function ClaimChecker() {
   const navigate = useNavigate();
@@ -27,13 +20,14 @@ export default function ClaimChecker() {
   const fileInput = useRef(null);
   const firInput = useRef(null);
   const photoInput = useRef(null);
+  const policyRequestSeq = useRef(0);
+  const policyAbortRef = useRef(null);
 
   /* ---------------- POLICY ---------------- */
   const [claimId, setClaimId] = useState(null);
 
   const [fileName, setFileName] = useState("");
   const [policyResult, setPolicyResult] = useState(null);
-  const [policyLoading, setPolicyLoading] = useState(false);
   const policyVerified = policyResult?.status === "success";
 
   /* ---------------- DOMAIN ---------------- */
@@ -53,6 +47,12 @@ export default function ClaimChecker() {
 
   /* ---------------- POLICY VERIFY ---------------- */
   async function verifyPolicy(file) {
+    policyRequestSeq.current += 1;
+    const requestSeq = policyRequestSeq.current;
+    policyAbortRef.current?.abort();
+    const controller = new AbortController();
+    policyAbortRef.current = controller;
+
     const endpoint = API_BASE ? `${API_BASE}/api/claim-check` : "/api/claim-check";
     const formData = new FormData();
     formData.append("pdf", file); 
@@ -60,30 +60,33 @@ export default function ClaimChecker() {
     if (email) formData.append("email", email);
 
     try {
-      setPolicyLoading(true);
-
       const res = await fetch(endpoint, {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
 
       const data = await res.json();
+      if (requestSeq !== policyRequestSeq.current) return;
 
       if (data.valid) {
-        setClaimId(data.claimId); 
+        setClaimId(data.claimId);
+        if (data.claimContext) {
+          saveClaimContext(data.claimId, data.claimContext);
+        }
       }
 
       setPolicyResult({
         status: data.valid ? "success" : "error",
         message: data.message,
       });
-    } catch {
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      if (requestSeq !== policyRequestSeq.current) return;
       setPolicyResult({
         status: "error",
         message: "Policy verification failed",
       });
-    } finally {
-      setPolicyLoading(false);
     }
   }
 
@@ -109,9 +112,13 @@ export default function ClaimChecker() {
     setEvidenceResult(null);
 
     try {
+      const claimContext = claimId ? loadClaimContext(claimId) : null;
       const formData = new FormData();
       formData.append("claimId", claimId); 
       formData.append("claimType", claimType);
+      if (claimContext) {
+        formData.append("claimContext", JSON.stringify(claimContext));
+      }
       formData.append("fir", firFile);
       photoFiles.forEach((f) => formData.append("photos", f));
 
@@ -125,6 +132,9 @@ export default function ClaimChecker() {
       setEvidenceResult(data);
 
       if (data.status === "success") {
+        if (data.claimContext) {
+          saveClaimContext(claimId, data.claimContext);
+        }
         navigate(`/claim-story/${claimId}`);
       }
     } catch {

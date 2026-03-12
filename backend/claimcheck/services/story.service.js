@@ -1,5 +1,10 @@
 import OpenAI from "openai";
-import { claimStore } from "../store/claimStore.js";
+import {
+  buildClaimContext,
+  getClaim,
+  restoreClaimFromContext,
+  saveClaim,
+} from "../store/claimStore.js";
 import { upsertClaimDecision } from "./supabase.service.js";
 import { checkCoverage } from "./coverage.service.js";
 
@@ -73,7 +78,7 @@ function isImageDateReason(reason = "") {
 /* ---------------- STORY ANALYSIS ---------------- */
 export async function analyzeStory(req, res) {
   try {
-    const { story, claimId } = req.body;
+    const { story, claimId, claimContext } = req.body;
 
     if (!story || !claimId) {
       return res.json({
@@ -91,7 +96,13 @@ export async function analyzeStory(req, res) {
       });
     }
 
-    const claim = claimStore.get(claimId);
+    let claim = await getClaim(claimId);
+    if (
+      (!claim || !claim.policyData || !claim.firData || !claim.matchLevel) &&
+      claimContext
+    ) {
+      claim = await restoreClaimFromContext(claimId, claimContext);
+    }
 
     if (!claim || !claim.policyData || !claim.firData || !claim.matchLevel) {
       return res.json({
@@ -211,7 +222,7 @@ export async function analyzeStory(req, res) {
       claim.claimCode = claimCode;
       claim.riskLevel = "high";
       claim.matchLevel = "partial";
-      claimStore.set(claimId, claim);
+      await saveClaim(claimId, claim);
 
       try {
         await upsertClaimDecision({
@@ -261,6 +272,7 @@ export async function analyzeStory(req, res) {
           geoMismatch ? "Image location does not match incident location" : null,
           "Manual review required",
         ].filter(Boolean),
+        claimContext: buildClaimContext(claim),
       });
     }
 
@@ -463,7 +475,7 @@ Respond STRICTLY in JSON:
       claim.claimCode = claimCode;
       claim.riskLevel = "high";
       claim.matchLevel = "partial";
-      claimStore.set(claimId, claim);
+      await saveClaim(claimId, claim);
 
       try {
         await upsertClaimDecision({
@@ -510,6 +522,7 @@ Respond STRICTLY in JSON:
         ],
         message:
           "Claim submitted for manual review due to related coverage terms.",
+        claimContext: buildClaimContext(claim),
       });
     }
 
@@ -530,7 +543,7 @@ Respond STRICTLY in JSON:
     claim.riskLevel = finalRiskLevel;
     claim.matchLevel = isPartial ? "partial" : "full";
 
-    claimStore.set(claimId, claim);
+    await saveClaim(claimId, claim);
 
     try {
       await upsertClaimDecision({
@@ -585,6 +598,7 @@ Respond STRICTLY in JSON:
           ? "Some evidence requires manual verification"
           : "All required evidence verified successfully",
       ].filter(Boolean),
+      claimContext: buildClaimContext(claim),
     });
   } catch (err) {
     console.error("Story analysis error:", err);

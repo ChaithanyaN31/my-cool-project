@@ -3,8 +3,14 @@ import { extractFIRFields } from "./extractFields.service.js";
 import { extractExif } from "./exif.service.js";
 import { extractGeoFromImageText } from "./geoText.service.js";
 import { matchDocuments, detectDomain } from "./match.service.js";
-import { verifyIncidentWithVision, VISION_ENABLED } from "./image.service.js";
-import { claimStore } from "../store/claimStore.js";
+import { verifyIncidentWithVision } from "./image.service.js";
+import { validateFirDocument } from "./documentValidation.service.js";
+import {
+  buildClaimContext,
+  getClaim,
+  restoreClaimFromContext,
+  saveClaim,
+} from "../store/claimStore.js";
 
 // Geo is a positive signal only (no hard rejection)
 const STRICT_GEO_VALIDATION = process.env.STRICT_GEO === "true";
@@ -13,7 +19,8 @@ const LOG_GEO_DETAILS = process.env.LOG_GEO_DETAILS !== "false";
 export async function checkEvidence(req, res) {
   const fir = req.files?.fir?.[0];
   const photos = req.files?.photos || [];
-  const { claimId } = req.body; // ✅ READ claimId
+  const { claimId } = req.body;
+  const rawClaimContext = req.body?.claimContext;
 
   if (!claimId) {
     return res.json({
@@ -22,7 +29,18 @@ export async function checkEvidence(req, res) {
     });
   }
 
-  const claim = claimStore.get(claimId); // ✅ FETCH CLAIM
+  let claim = await getClaim(claimId);
+  if ((!claim || !claim.policyData) && rawClaimContext) {
+    try {
+      const parsedContext =
+        typeof rawClaimContext === "string"
+          ? JSON.parse(rawClaimContext)
+          : rawClaimContext;
+      claim = await restoreClaimFromContext(claimId, parsedContext);
+    } catch {
+      claim = null;
+    }
+  }
 
   if (!claim || !claim.policyData) {
     return res.json({
@@ -50,6 +68,16 @@ export async function checkEvidence(req, res) {
   /* ---------------- FIR OCR ---------------- */
   const firText = await extractText(fir.buffer, fir.mimetype);
   const firData = extractFIRFields(firText);
+  const resolvedDomain = detectDomain(firText, claim.policyData) || domain;
+  const firValidation = validateFirDocument(resolvedDomain, firData);
+
+  if (!firValidation.ok) {
+    return res.json({
+      status: "error",
+      message: firValidation.message,
+      missingFields: firValidation.missingFields,
+    });
+  }
 
   /* ---------------- IMAGE CHECK ---------------- */
   let imageLocation = "UNKNOWN";
@@ -106,10 +134,7 @@ export async function checkEvidence(req, res) {
 
   // If geo is missing, continue. Geo is a bonus signal only.
 
-
   /* ---------------- MATCH ---------------- */
-  const resolvedDomain = detectDomain(firText, claim.policyData) || domain;
-
   const result = matchDocuments({
     domain: resolvedDomain,
     policyData: claim.policyData,
@@ -184,8 +209,7 @@ export async function checkEvidence(req, res) {
   claim.domain = resolvedDomain;
   claim.imageAnalysis = vision;
 
-  claimStore.set(claimId, claim);
-
+  await saveClaim(claimId, claim);
 
   /* ---------------- SUCCESS ---------------- */
   return res.json({
@@ -201,5 +225,6 @@ export async function checkEvidence(req, res) {
       : geoTagged
         ? "Documents matched successfully (geo verified)"
         : "Documents matched successfully (geo not provided)",
+    claimContext: buildClaimContext(claim),
   });
 }
